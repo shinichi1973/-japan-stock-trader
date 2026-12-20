@@ -1,6 +1,6 @@
 # ============================================================
 # 日本株 AI投資アシスタント Ver.17.25.25
-# BUILD: VER17-25-25-VOLUME-MOMENTUM-FIX-20261220
+# BUILD: VER17-25-26-NO-VALUATION-FILTER-20261220
 #
 # 目的:
 #   企業価値AI + テンバガーAI + テクニカルAI
@@ -46,8 +46,8 @@ st.set_page_config(
     layout="wide",
 )
 
-VERSION = "17.25.25 出来高上昇・損小利大"
-BUILD = "VER17-25-25-VOLUME-MOMENTUM-FIX-20261220"
+VERSION = "17.25.26 出来高上昇・銘柄判定フィルター解除"
+BUILD = "VER17-25-26-NO-VALUATION-FILTER-20261220"
 TOPIX_SCAN_LIMIT = 75
 HYBRID_METHOD = "ストキャスGC＋水平抵抗線突破"
 HYBRID_CAP_YEN = 500000
@@ -155,8 +155,7 @@ def prepare_stock_table(data):
         out['銘柄判定'] = mapped.where(mapped.notna() & mapped.astype(str).str.strip().ne(''), out['銘柄判定'])
     out['銘柄判定'] = out['銘柄判定'].fillna('未算定').replace('', '未算定')
     out = out[['銘柄判定'] + [c for c in out.columns if c != '銘柄判定']]
-    order = out['銘柄判定'].map(valuation_display_rank).to_numpy().argsort(kind='stable')
-    return out.iloc[order].reset_index(drop=True)
+    return out.reset_index(drop=True)
 
 
 def annotate_reference_choice(data, context=None, candidates=None):
@@ -177,16 +176,15 @@ def annotate_reference_choice(data, context=None, candidates=None):
                 metrics[col] = metrics['コード'].astype(str).map(lookup[col])
     def numeric(col, default=0):
         return pd.to_numeric(metrics.get(col, pd.Series(default, index=metrics.index)), errors='coerce').fillna(default)
-    # 財務評価、既存研究点、条件達成数、トレンドの順。同点はコードで固定。
-    metrics['_value'] = metrics['銘柄判定'].map(valuation_display_rank)
+    # 研究点、条件達成数、トレンドの順。銘柄判定は順位に使用しない。
     metrics['_score'] = numeric('研究点')
     conditions = [c for c in metrics if c.startswith('条件_')]
     metrics['_passed'] = metrics[conditions].eq('○').sum(axis=1) if conditions else 0
     metrics['_trend'] = metrics.get('上昇トレンド', pd.Series(False, index=metrics.index)).eq(True).astype(int)
     metrics['_code'] = metrics['コード'].astype(str)
-    selected = metrics.sort_values(['_value', '_score', '_passed', '_trend', '_code'],
-                                  ascending=[True, False, False, False, True], kind='stable').iloc[0]
-    reason = '銘柄判定を優先'
+    selected = metrics.sort_values(['_score', '_passed', '_trend', '_code'],
+                                  ascending=[False, False, False, True], kind='stable').iloc[0]
+    reason = '研究指標による比較'
     if '研究点' in metrics:
         reason += f"／研究点{selected['_score']:g}／条件達成{selected['_passed']}個"
     elif selected['_trend']:
@@ -3208,7 +3206,7 @@ def render_public_research_logic():
         st.caption("トレンド追随の着想を現行GCと比較します。この研究比較は旧条件の3銘柄上限・終値7%損切り・翌日始値で検証します（現在の実売買の上限解除は未反映）。資金・予算・注文方式は下で指定します。全方式に200日以上の日足を要求します。独立3案では売り判定と候補順位もStochを使いません。FinRLの期間分割・コスト評価の考え方を取り入れた検証で、学習済みAIモデルではありません。")
         st.caption("過去の構成銘柄と当時の財務判定を再現しない参考検証です。後半30%も既存検証で見た可能性があり、未使用データとは断定できません。結果による自動切替は行いません。")
         export_notice('info', "保存済みの参考値では55日方式が有望でしたが、現在のTOPIX全体での優位性は未確認です。正式採用は行わず、初期設定は現行GCを維持します。")
-        st.caption("保存済み結果：10/7の拡大対象履歴・有効344銘柄（6銘柄除外）、初期60万円・片道10bps。TOPIX全体の検証ではなく、現在の割高除外と候補順位も再現していません。")
+        st.caption("保存済み結果：10/7の拡大対象履歴・有効344銘柄（6銘柄除外）、初期60万円・片道10bps。TOPIX全体の検証ではなく、当時の割高除外と候補順位も再現していません。")
         show_stock_table(pd.DataFrame(PUBLIC_RESEARCH_RESULTS_20261012), use_container_width=True, hide_index=True, export_name='public_research_reference')
         upload = st.file_uploader("比較用5年日足ZIP / CSV", type=["zip", "csv"], key="v17246_research_upload")
         initial = st.number_input("ロジック比較の初期資金（円）", 10000, 200000000, 600000, 10000, key="v17248_initial")
@@ -4191,15 +4189,10 @@ def valuation_label(upside, split_status, guard_status, acquisition, freshness):
 
 
 def common_new_buy_reasons(label, daily_status, downtrend=False, churn_reason="", replacement=False):
-    """全監視モード共通。確定・評価可能な日足/財務のみ注文候補へ渡す。"""
+    """確定日足等を確認。銘柄判定は参考情報のみ。"""
     reasons = []
     if daily_status != "🟢 当日確定":
         reasons.append("日足未確定のため新規買い見送り")
-    label = str(label)
-    if "割高" in label:
-        reasons.append("割高判定のため新規買い除外")
-    elif label not in {"🟢 割安", "🟡 やや割安", "⚪ 適正圏"}:
-        reasons.append("財務評価未確認・赤字予想等のため新規買い見送り")
     if not replacement:
         if churn_reason:
             reasons.append("短期クロス検査：" + str(churn_reason))
@@ -5095,7 +5088,7 @@ def build_top50_surge_radar(data, value_top50_df):
 def add_research_judgements_first(df, surge_df, value_df):
     """表示用の全銘柄表へ研究判定を付け、必ず左端へ並べる。
 
-    急騰予兆は観察情報。割安判定は表示にも使い、割高だけは別工程で新規BUYから除外する。
+    急騰予兆は観察情報。割安判定は参考表示のみで、新規BUYから除外しない。
     TOP75外など算定値がない銘柄も、空欄にせず対象外/未算定と明示する。
     """
     if not isinstance(df, pd.DataFrame):
@@ -5746,7 +5739,7 @@ def render_current_holdings(rows):
         '<div class="holding-grid holding-head"><span>銘柄判定</span><span>銘柄コード</span>'
         '<span>銘柄名</span><span>保有株数</span><span>売買判定</span></div>', unsafe_allow_html=True,
     )
-    for row in sorted(rows, key=lambda r: valuation_display_rank(r.get("銘柄判定", ""))):
+    for row in rows:
         verdict = row["判定"]
         tone = "sell" if verdict == "売り" else "keep" if verdict == "保有継続" else "pending"
         st.markdown(
@@ -5781,7 +5774,7 @@ def admin_judgement_table(df, key, maximum=520):
         if len(available) == 1:
             only = next(iter(available))
             options = [only + "順", "元の順番"]
-        order = st.session_state.get(key + "_saved_order", options[0])
+        order = st.session_state.get(key + "_saved_order", "元の順番")
         filters = {kind: st.session_state.get(key + "_saved_filter_" + kind, []) for kind in available}
         if st.checkbox("🔽 判定で並び替え・絞り込み", key=key + "_show_controls"):
             order = st.selectbox("並び順", options,
@@ -6213,13 +6206,13 @@ with admin_tab:
         st.caption("試験採用：買い＝前日までの55日高値を終値で更新＋終値>MA200、売り＝前日までの20日安値を終値で割る、または取得単価から終値7%損切り。候補は63日騰落率順。Stochは売買・順位に使いません。")
         if replacement_live:
             export_notice('warning', "拡大344銘柄の過去比較では有望ですが、TOPIX全体と財務除外込みの成績は未検証です。保有銘柄の売り条件もこの方式へ切り替わります。")
-        block_unrated = not simple_live
+        block_unrated = False
         if simple_live:
             st.caption("財務評価・Stoch・RSI・米国市場は基本ロジックに使用しません。")
         elif hybrid_live:
             st.caption("割安・割高と財務取得状況は参考表示。底打ち反転は通常売買の候補に含めません。")
         else:
-            st.caption("旧方式では国内財務の判定不能を新規買いから除外します。")
+            st.caption("旧方式でも割高・割安・未算定は参考表示のみです。")
         if simple_live:
             st.checkbox("CSVの代わりに保有1銘柄を手入力",key="simple_manual_enabled")
             if st.session_state.get("simple_manual_enabled",False):
@@ -6242,7 +6235,7 @@ with admin_tab:
             execution_mode = "100株単位（通常注文）"
             st.caption("買いはGC（%Kが20以下）または出来高1.5倍で水平抵抗線を突破し翌日も終値で維持。次の寄りで売買代金1位の100株を検討します。")
         else:
-            st.caption("全監視対象で割高・赤字予想・財務未確認・日足未確定を新規買いから除外します。Stochでは短期クロス多発も除外します。下降トレンドは新規買い除外に使用しません。成績改善は未検証です。")
+            st.caption("全監視対象で日足未確定を新規買いから除外します。銘柄判定による除外は行いません。Stochでは短期クロス多発も除外します。下降トレンドは新規買い除外に使用しません。成績改善は未検証です。")
             if signal_first:
                 st.caption("値幅：ATR14/終値が3%以上＝大、1.5%以上＝中、それ未満＝小。大のみ新規対象。20日平均売買代金は最低1億円。")
                 if replacement_live:
@@ -6389,8 +6382,7 @@ if run_clicked:
         st.session_state["v177_value_top50"] = value_top50_df
         st.session_state["v1716_churn_audit"] = pd.DataFrame()
         st.session_state["v177_generated_at"] = tokyo_now().strftime("%Y-%m-%d %H:%M:%S JST")
-        st.session_state["v177_run_error"] = ("TOPIX＋日経225＋グロースから75銘柄を選定できませんでした。新規買いを停止し、保有銘柄の売り判定のみ行います。"
-            if not hybrid_live and not simple_live and live_universe_mode == "TOPIX＋日経225＋グロースからAI選定TOP75" and value_top50_df.empty else "")
+        st.session_state["v177_run_error"] = ""
     _update_times["一次選抜・参考評価"] = round(time.perf_counter() - _stage_started, 2)
     _update_times["取得〜参考評価合計"] = round(time.perf_counter() - _update_started, 2)
     st.session_state["v172429_update_times"] = _update_times
@@ -6538,10 +6530,7 @@ else:
     sell_view = pd.DataFrame()
     buy_signal_rows, sell_signal_rows = [], []
     signal_audit_rows = []
-    true_top50_codes = (set(value_top50_df["コード"].astype(str))
-                        if isinstance(value_top50_df, pd.DataFrame) and "コード" in value_top50_df else set()) if live_universe_mode == "TOPIX＋日経225＋グロースからAI選定TOP75" else (
-                        set(universe_df["コード"].astype(str))
-                        if isinstance(universe_df, pd.DataFrame) and "コード" in universe_df else set())
+    true_top50_codes = set(universe_df["コード"].astype(str)) if "コード" in universe_df else set()
     signal_first_audit_df = pd.DataFrame()
     signal_value_df = pd.DataFrame()
     if hybrid_live and "コード" in universe_df.columns:
@@ -6555,12 +6544,10 @@ else:
         candidate_data = {t: df for t, df in signal_data.items() if t in pass_tickers}
         if candidate_data:
             signal_value_df, _ = build_value_ai_top50(candidate_data, max_rows=len(candidate_data), fundamental_pool_size=len(candidate_data), churn_filter=False)
-            signal_value_df["候補スコア"] = signal_value_df["コード"].map({code(t): selection_range_metrics(df)["ATR比率%"] for t, df in candidate_data.items()})
-            if replacement_live and not signal_first:
-                priority = {code(t): -safe_float(public_replacement_frame(df, "高値更新55＋MA200・安値割れ20").iloc[-1].get("buy_priority"), 0) * 100 for t, df in candidate_data.items()}
-                signal_value_df["候補スコア"] = signal_value_df["コード"].map(priority).fillna(0)
-            signal_value_df = signal_value_df.sort_values(["候補スコア", "コード"], ascending=[False, True]).reset_index(drop=True)
-            signal_value_df["順位"] = np.arange(1, len(signal_value_df) + 1)
+            if not signal_value_df.empty and "コード" in signal_value_df:
+                signal_value_df["候補スコア"] = signal_value_df["コード"].map({code(t): selection_range_metrics(df)["ATR比率%"] for t, df in candidate_data.items()})
+                signal_value_df = signal_value_df.sort_values(["候補スコア", "コード"], ascending=[False, True]).reset_index(drop=True)
+                signal_value_df["順位"] = np.arange(1, len(signal_value_df) + 1)
         true_top50_codes = mother_codes
     # BUYを確定する前に共通評価マスターを構築。TOP75外も同じ判定を使用。
     # 生の買いシグナルだけ追加評価し、描画時には再取得しない。
@@ -6582,7 +6569,7 @@ else:
                               if not valuation_master_df.empty else {})
     signal_meta_by_code = signal_value_df.set_index("コード").to_dict("index") if not signal_value_df.empty else {}
     extract_reason_by_code = signal_first_audit_df.set_index("コード")["抽出除外理由"].to_dict() if not signal_first_audit_df.empty else {}
-    value_unrated_count = 0  # 全監視モードで未算定の新規買いを見送る。
+    value_unrated_count = 0  # 互換性用。銘柄判定では除外しない。
 
     if data and (true_top50_codes or held_code_set):
         for t, df0 in data.items():
@@ -6606,7 +6593,6 @@ else:
             signal_reason, buy_turnover, turnover_median = hybrid_entry_signals(sx) if hybrid_live else ("", np.nan, np.nan)
             buy_signal_hit = bool(signal_reason) if hybrid_live else buy_old
             value_judgement = value_judgement_by_code.get(c, "— 未算定")
-            overvalued = "割高" in str(value_judgement)
             new_buy_target = c in true_top50_codes and c not in set(all_held_codes)
             h = short_confirmed.get(c, {})
             shares = int(safe_float(h.get("shares", 0)) or 0)
@@ -6627,8 +6613,6 @@ else:
                 _reasons = common_new_buy_reasons(
                     value_judgement, df0.attrs.get("daily_bar_status"),
                     r.get("下降確認", np.nan), _churn, replacement_live)
-                if any("財務評価" in reason for reason in _reasons):
-                    value_unrated_count += 1
                 buy_skip_reason = "／".join(_reasons)
             if not hybrid_live and signal_first and new_buy_target and buy_signal_hit and buy_skip_reason:
                 extra_reason = extract_reason_by_code.get(c, "日足不足または抽出対象外")
@@ -6636,21 +6620,13 @@ else:
                     buy_skip_reason = "／".join(dict.fromkeys(buy_skip_reason.split("／") + extra_reason.split("／")))
             if not hybrid_live and signal_first and new_buy_target and buy_signal_hit and not buy_skip_reason:
                 buy_skip_reason = extract_reason_by_code.get(c, "日足不足または抽出対象外")
-                meta = signal_meta_by_code.get(c, {})
-                if not buy_skip_reason and overvalued:
-                    buy_skip_reason = "割高判定のため新規買い除外"
-                if not buy_skip_reason and block_unrated and not bool(meta.get("企業価値算定済", False)):
-                    buy_skip_reason = "企業価値判定不能のため新規買い見送り"
-                    value_unrated_count += 1
-                if not buy_skip_reason and (not bool(meta.get("企業価値算定済", False)) or "割安" not in str(value_judgement)):
-                    buy_skip_reason = "国内財務による割安・やや割安条件未達"
             final_buy_hit = final_buy_hit and not buy_skip_reason
             if c in true_top50_codes or c in held_code_set:
                 signal_audit_rows.append({"コード": c, "銘柄名": name(t), "監視対象": "保有" if c in held_code_set else ("TOPIX＋日経225＋グロース全体" if signal_first else "監視対象"),
                                           "現行買い": buy_old, "改善買い": buy_new,
                                           "採用方式の買いシグナル": bool(buy_signal_hit),
                                           "銘柄判定": value_judgement,
-                                          "割高除外": bool(not hybrid_live and new_buy_target and buy_signal_hit and overvalued),
+                                          "割高除外": False,
                                           "買い根拠": signal_reason, "順位用売買代金": buy_turnover,
                                           "保有営業日": hold_days, "期限売り": bool(time_exit),
                                           "最終買い": final_buy_hit,
@@ -6663,10 +6639,10 @@ else:
                                           "%K": sk, "%D": sd})
             if final_buy_hit:
                 buy_signal_rows.append({
-                    "コード": c, "銘柄名": name(t), "総合AIスコア": safe_float(signal_meta_by_code.get(c, {}).get("候補スコア"), -safe_float(r.get("buy_priority"), 0) * 100 if replacement_live else 100.0-float(sk)),
+                    "コード": c, "銘柄名": name(t), "総合AIスコア": safe_float(selection_range_metrics(df0)["ATR比率%"], 0) if signal_first else (-safe_float(r.get("buy_priority"), 0) * 100 if replacement_live else 100.0-float(sk)),
                     "ロジック":live_trade_method,
                     "63日騰落率%":-safe_float(r.get("buy_priority"), 0) * 100 if replacement_live else np.nan,
-                    **({"候補スコア": safe_float(signal_meta_by_code.get(c, {}).get("候補スコア"), 0)} if signal_first else {}),
+                    **({"候補スコア": safe_float(selection_range_metrics(df0)["ATR比率%"], 0)} if signal_first else {}),
                     "現在株価": float(px), "%K": float(sk), "%D": float(sd),
                     "条件": signal_reason if hybrid_live else live_universe_mode + "の新規買い",
                     "順位用売買代金": buy_turnover,
@@ -6700,11 +6676,11 @@ else:
                 _breakdown = [{"条件": label, "買いサイン内の除外数": int(signal_first_audit_df["抽出除外理由"].str.contains(pattern, regex=False, na=False).sum())}
                               for label, pattern in _checks]
                 export_dataframe(pd.DataFrame(_breakdown), hide_index=True, use_container_width=True, export_name='buy_exclusion_breakdown')
-                st.caption("同じ銘柄が複数条件に該当するため、除外数は重複します。財務条件は各銘柄の見送り理由を確認してください。")
+                st.caption("同じ銘柄が複数条件に該当するため、除外数は重複します。各銘柄の見送り理由も確認してください。")
 
     if signal_first and not signal_first_audit_df.empty:
         with st.expander("TOPIX＋日経225＋グロース買いシグナルの抽出・見送り理由", expanded=False):
-            st.caption(f"買いシグナル抽出 {len(signal_first_audit_df)}銘柄 / 財務判定不能による見送り {value_unrated_count}銘柄。" + ("通過候補はATR比率の大きい順。" if replacement_live else "通過候補はATR比率の大きい順。入口変更後の収益性は未検証。"))
+            st.caption(f"買いシグナル抽出 {len(signal_first_audit_df)}銘柄 / 銘柄判定は参考表示のみ。" + ("通過候補はATR比率の大きい順。" if replacement_live else "通過候補はATR比率の大きい順。入口変更後の収益性は未検証。"))
             show_stock_table(signal_audit_df[signal_audit_df["現行買い"].eq(True)], use_container_width=True, hide_index=True, export_name='current_buy_signals')
 
     if not signal_audit_df.empty and "買い見送り理由" in signal_audit_df.columns:
@@ -7205,8 +7181,6 @@ def triple_news_candidates(compare, freshness, price_data, held_codes, value_fra
         px = safe_float(r.get("現在株価"))
         if c in held:
             reason = "既に保有中"
-        elif "割高" in verdict:
-            reason = "割高判定"
         elif f.get("状態") != "🟢 当日確定":
             reason = "最新確定日足を確認できず"
         elif not np.isfinite(px) or px <= 0 or not isinstance(d, pd.DataFrame) or len(d) < 20:
@@ -7353,13 +7327,11 @@ def request_free_news_pick(candidates, now, window_days=7):
 
 
 def triple_news_purchase_status(selected, buy_view, signal_audit, held_codes, buying_power, block_unrated):
-    """既存の財務除外・正式BUY・TOP3の余力引当を照合する。"""
+    """正式BUY・TOP3の余力引当を照合する。"""
     c = selected["code"]
     reasons = []
     if buying_power <= 0:
         reasons.append("買付余力が未入力または0円")
-    if "割高" in selected["value_status"]:
-        reasons.append("割高判定")
     # The current audit already enforces the actual financial setting and trading method.
     rows = signal_audit[signal_audit["コード"].astype(str).eq(c)] if isinstance(signal_audit, pd.DataFrame) and "コード" in signal_audit else pd.DataFrame()
     if rows.empty or not rows["最終買い"].fillna(False).any():
@@ -7408,7 +7380,7 @@ def render_triple_news_pick(compare, freshness, price_data, held_codes, values, 
         result["selected"] = None
         result["status"] = "期限切れ：" + status
     if not candidates:
-        status = "最新確定日足・割高除外後に3指標一致の対象がありません。"
+        status = "最新確定日足の3指標一致の対象がありません。"
     if result and result.get("取得失敗件数", 0):
         export_notice('warning', f"ニュース取得失敗：{result['取得失敗件数']}銘柄。一推しは取得できた対象の中での暫定評価です。")
     if selected:
@@ -7447,9 +7419,9 @@ def render_triple_news_pick(compare, freshness, price_data, held_codes, values, 
 MULTIBAGGER_RULES = pd.DataFrame([
     {"項目": "候補の必須条件", "条件": "実績売上成長率15%以上・実績利益成長率20%以上・実績EPSと予想EPSが正・予想PER0超35以下"},
     {"項目": "鮮度", "条件": "当日の財務確認、参考指標基準日10日以内、成長実績の取得7日以内、成長比較期の期末から550日以内、連続12か月の実績比較、当日確定日足"},
-    {"項目": "除外", "条件": "共通判定が割高、D/Eが200超、FCFが負、営業利益率が0以下（取得できた場合）"},
+    {"項目": "除外", "条件": "D/Eが200超、FCFが負、営業利益率が0以下（取得できた場合）"},
     {"項目": "研究点の内訳", "条件": "売上成長最大30・利益成長最大25・ROE最大15・予想PER最大15・時価総額最大10・FCF最大5。欠損は0点"},
-    {"項目": "候補採用", "条件": "主要必須条件と共通企業価値確認を満たし研究点60以上。FCF・D/E・営業利益率の欠損は暫定、3項目取得済みは財務確認済。点数は上昇確率や予想倍率ではない。閾値は未検証"},
+    {"項目": "候補採用", "条件": "主要必須条件を満たし研究点60以上。FCF・D/E・営業利益率の欠損は暫定、3項目取得済みは財務確認済。点数は上昇確率や予想倍率ではない。閾値は未検証"},
     {"項目": "対象範囲", "条件": "現在選択した監視対象の国内財務取得対象。全上場銘柄の網羅ではない"},
     {"項目": "AI参考選択", "条件": "候補内で財務確認済み優先→研究点降順→財務欠損数昇順→予想PER昇順→コード昇順。追加通信なし。第一候補でも買い指示ではない"},
     {"項目": "想定・限界", "条件": "数年の成長を調べる入口。単年実績で成長継続・競争優位・受注・希薄化は確認できない"},
@@ -7729,9 +7701,6 @@ def build_multibagger_research(finance, price_data, freshness, valuations, buy, 
         if not age_ok(str(r.get("成長取得日時", r.get("財務取得日時", "")))[:10], 7):
             missing.append("成長実績の再確認（7日以内）")
         label = labels.get(c, "算定不能")
-        if any(word in label for word in ("不能", "未確認", "未算定")):
-            missing.append("企業価値評価未確認")
-        if "割高" in label: failed.append("共通判定が割高")
         for condition, text in ((np.isfinite(debt) and debt > 200, "D/Eが200超"),
                                  (np.isfinite(fcf) and fcf < 0, "FCFが負"),
                                  (np.isfinite(margin) and margin <= 0, "営業利益率が0以下")):
@@ -7965,8 +7934,6 @@ def rank_bottom_research(universe, prices, target_day, valuations):
         if not break_high: reasons.append('直前5日高値未突破')
         if not ma_up: reasons.append('5日線の上向き・終値回復未確認')
         if rebound > 12: reasons.append('底から12%超上昇・追いかけ見送り')
-        if '割高' in label: reasons.append('割高判定')
-        if not any(v in label for v in ['割安', '適正']): reasons.append('財務評価未確認・評価対象外')
         confirmed = stopped and higher_low and break_high and ma_up
         stage = '上昇転換確認' if confirmed else '底打ち監視' if stopped else '条件外'
         if confirmed and reasons: stage = '上昇転換・購入検討保留'
@@ -8108,10 +8075,6 @@ def build_bottom_trade_decisions(audit, prices, target_day, valuations, holdings
         if safe_float(r.get('研究点'), 0) < 75:
             reasons.append('研究点75点未満')
         label = row['銘柄判定']
-        if '割高' in label:
-            reasons.append('割高判定')
-        elif not any(v in label for v in ['割安', '適正']):
-            reasons.append('財務評価未確認')
         if plan:
             row.update(plan)
             if not plan['注文条件適合']:
@@ -8119,8 +8082,8 @@ def build_bottom_trade_decisions(audit, prices, target_day, valuations, holdings
         else:
             reasons.append('有効な利確・損切り価格を計算できず')
         ready = stage.startswith('上昇転換')
-        verdict = '買い' if not reasons else '買い待ち' if not ready and not any(v in '／'.join(reasons) for v in ['割高', '財務', '12%']) else '見送り'
-        row.update(独立売買判定=verdict, 判定理由='／'.join(reasons) or '上昇転換・出来高増加・財務・上値余地2Rを確認')
+        verdict = '買い' if not reasons else '買い待ち' if not ready and not any(v in '／'.join(reasons) for v in ['12%']) else '見送り'
+        row.update(独立売買判定=verdict, 判定理由='／'.join(reasons) or '上昇転換・出来高増加・上値余地2Rを確認')
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -8166,7 +8129,6 @@ def render_bottom_trade_decisions(result, valuations, holdings, verified):
             numeric = pd.to_numeric(values, errors='coerce')
             passed = numeric.le(threshold) if upper else numeric.ge(threshold)
             table[col] = np.where(numeric.isna(), '未確認', np.where(passed, '○', '×'))
-        table['条件_割安または適正'] = table['銘柄判定'].map(lambda v: '×' if '割高' in str(v) else '○' if any(t in str(v) for t in ['割安', '適正']) else '未確認')
         table['条件_注文価格適合'] = table.get('注文条件適合', pd.Series(index=table.index, dtype=object)).map({True: '○', False: '×'}).fillna('未確認')
         table['買い待ち理由'] = table['判定理由'].where(table['独立売買判定'].eq('買い待ち'), '')
         table['見送り理由'] = table['判定理由'].where(table['独立売買判定'].isin(['見送り', '判定保留', '対象外']), '')
@@ -8192,7 +8154,7 @@ def render_bottom_trade_decisions(result, valuations, holdings, verified):
     st.caption('翌営業日の参考指値です。買付上限を超える場合は見送り、買い指値で約定しなければ追いかけません。利確2R・損切り最大7%の価格を示します。購入後はCSVの取得単価と購入日前の日足で再計算します。上値余地条件と価格の丸め後に買い可否を再確認します。')
     st.caption('売りは確定終値で判定します。場中に既存OCOが約定したかは日足では判別しません。逆指値後は成行の参考案で、窓開け時の損失は7%を超える場合があります。S株にはIFDOCOを使えません。自動発注は行いません。')
     with st.expander('独立判定の初期ルール'):
-        st.write('買い：上昇転換確認＋研究点75以上＋出来高1.2倍以上＋底から12%以内＋割安/適正＋損切り幅1〜7%＋観測上値まで2R以上。研究点にはRSI改善を含みます。')
+        st.write('買い：上昇転換確認＋研究点75以上＋出来高1.2倍以上＋底から12%以内＋損切り幅1〜7%＋観測上値まで2R以上。研究点にはRSI改善を含みます。')
         st.write('損切り：購入前20日安値−0.25ATRと取得単価×93%の高い方。利確：取得単価＋損切り幅の2倍。売り：終値が損切り/固定底値を割る、利確目標到達、または購入後に10日線を終値で2日連続下回る。購入前データだけで決済ラインを固定し、後日の安値更新では引き下げません。')
         st.write('上値余地：直近60日の取得価格を上回る最高値と取得価格＋3ATRの低い方。閾値は初期案で、過去時点の構成銘柄・財務・翌日約定・費用を含む成績検証は未実施です。')
     export_download_button('独立売買判定CSV', table.to_csv(index=False).encode('utf-8-sig'),
@@ -8249,7 +8211,7 @@ def render_bottom_research(valuations, holdings=None, verified=False):
         export_notice('warning', f"事前選抜{result['universe_count']}銘柄中、日足確認済み{good}銘柄。確認済みの範囲で暫定表示します。" if good else "確定日足を確認できる研究対象がありません。")
     render_bottom_trade_decisions(result, valuations, holdings or {}, verified)
     if result['ranking'].empty and not result['audit'].empty:
-        export_notice('info', '上昇転換と財務条件をすべて満たす研究候補は0件です。')
+        export_notice('info', '上昇転換と売買条件をすべて満たす研究候補は0件です。')
     elif not result['ranking'].empty:
         show_stock_table(result['ranking'], use_container_width=True, hide_index=True, export_name='bottom_research_ranking')
     if not result['audit'].empty and '対TOPIX連動ETF20日超過率%' in result['audit'] and result['audit']['対TOPIX連動ETF20日超過率%'].isna().all():
@@ -8674,7 +8636,7 @@ else:
         )
         sbi_elapsed = round(time.perf_counter() - sbi_started, 2)
         if not hybrid_live:
-            st.caption(f"新規買い：{live_universe_mode}の未保有株 / 売り：現在保有 {len(held_codes)}銘柄 / 企業価値判定：{'割高・判定不能を除外' if signal_first and block_unrated else '割高を除外・判定不能は許可' if signal_first else '参考表示'}")
+            st.caption(f"新規買い：{live_universe_mode}の未保有株 / 売り：現在保有 {len(held_codes)}銘柄 / 企業価値判定：参考表示のみ")
         with st.expander("買い待ち・見送り理由", expanded=False):
             st.subheader("買い候補から外れた銘柄・理由")
             _snapshot = buy_view.to_dict('records') if not buy_view.empty else []
@@ -9697,7 +9659,7 @@ VIDEO_RESEARCH_RULES = pd.DataFrame([
     {"区分":"追加動画", "確認できた考え方":"年間・四半期成長、進捗、PER、MA5/25 GC、出来高。全12条件のうち公開は6条件のみ", "実装":"取得済みの範囲を表示。四半期・進捗は未確認と明示。12条件の完全再現ではない"},
     {"区分":"研究用補完", "確認できた考え方":"原動画は具体的な日数・許容幅を指定していない", "実装":"うねり60日・10/90%分位、上下各2回以上（5日間隔）・5～35%幅・端25%内・反発確認"},
     {"区分":"研究用補完", "確認できた考え方":"モメンタムの数値化", "実装":"MA75の5日傾き>0、直近5日でMA75±3%に接触、終値>前日終値かつMA75超、出来高>前20日平均、確定週終値>13週線"},
-    {"区分":"研究用補完", "確認できた考え方":"暴落・高配当・大型の数値化", "実装":"日経と個別株の過去取得範囲最大252日高値から15%以上下落、時価総額1兆円以上、配当利回り3%以上、割安・やや割安、反発・IR確認"},
+    {"区分":"研究用補完", "確認できた考え方":"暴落・高配当・大型の数値化", "実装":"日経と個別株の過去取得範囲最大252日高値から15%以上下落、時価総額1兆円以上、配当利回り3%以上、反発・IR確認"},
     {"区分":"研究用補完", "確認できた考え方":"売りと資金管理", "実装":"新規参考損切りは支持帯×0.99と終値×0.93の高い方。利益幅/損失幅>=2。モメンタムの利確目安はMA75×1.10。呼値調整前"},
     {"区分":"運用差", "確認できた考え方":"追加動画は引け直前の判断を提案", "実装":"このアプリでは直近確定日足を翌営業日朝に確認。引け直前運用と同じ成績とは扱わない。本番の終値7%損切りは変更しない"},
 ])
@@ -9779,9 +9741,7 @@ def build_video_research(prices, freshness, valuations, finance, market, holding
         blockers = []
         if pd.isna(target) or x.index[-1] != target or fresh.get(c,{}).get("状態") != "🟢 当日確定": blockers.append("最新確定日足未確認")
         if (x.Close.pct_change().tail(60).abs() > .4).any(): blockers.append("価格断絶・分割等の確認待ち")
-        if "割高" in label: blockers.append("割高除外")
         if len(x)<21 or x.Volume.iloc[-1]<=0 or x.Volume.iloc[-21:-1].mean()<=0: blockers.append("出来高・流動性未確認")
-        if label not in ("割安", "やや割安", "適正", "妥当") and not any(z in label for z in ("割安", "適正", "妥当")): blockers.append("企業価値未確認")
         recent = x.iloc[-61:-1]
         support = float(recent.Low.quantile(.10)) if len(recent)>=60 else np.nan
         resist = float(recent.High.quantile(.90)) if len(recent)>=60 else np.nan
@@ -9825,8 +9785,8 @@ def build_video_research(prices, freshness, valuations, finance, market, holding
             ("うねり", [(len(recent)>=60,"60日履歴不足"),(np.isfinite(width) and .05<=width<=.35,"レンジ幅5～35%外"),(lo_hits>=2 and hi_hits>=2 and len(visits)>=4,"支持・抵抗の反復不足"),
                          (np.isfinite(support) and support<=px<=support+(resist-support)*.25,"支持帯の近くではない"),(rebound,"反発待ち")], support, resist*.99 if np.isfinite(resist) else np.nan),
             ("モメンタム",[(context["上昇"],"市場の上昇未確認"),(slope and px>mav,"MA75上向き・上抜け未達"),(near,"MA75付近への押し目待ち"),(rebound,"反発待ち"),(np.isfinite(vr) and vr>1,"出来高増加未確認"),(week_up,"確定週の上昇未確認")], min(float(x.Low.tail(5).min()),mav) if np.isfinite(mav) else np.nan, mav*1.10),
-            ("暴落・高配当割安",[(context["暴落"],"市場の15%下落未確認"),(dd<=-15,"個別15%下落未達"),(np.isfinite(cap) and cap>=1e12,"時価総額1兆円未確認"),(np.isfinite(dy) and dy>=3,"配当利回り3%以上未確認"),
-                         ("割安" in label and "未" not in label and "不能" not in label,"割安未確認"),(bool(ev.get("有効")) and str(ev.get("長期業績・財務健全性", ""))=="確認済","長期業績・財務のIR確認待ち"),
+            ("暴落・高配当",[(context["暴落"],"市場の15%下落未確認"),(dd<=-15,"個別15%下落未達"),(np.isfinite(cap) and cap>=1e12,"時価総額1兆円未確認"),(np.isfinite(dy) and dy>=3,"配当利回り3%以上未確認"),
+                         (bool(ev.get("有効")) and str(ev.get("長期業績・財務健全性", ""))=="確認済","長期業績・財務のIR確認待ち"),
                          (bool(ev.get("有効")) and str(ev.get("個別悪材料", ""))=="問題なし確認済","個別悪材料の確認待ち"),(rebound,"反発待ち")],float(x.Low.tail(20).min()),float(x.Close.tail(252).max()))]
         for strategy, checks, floor, take in schemas:
             missing=blockers+[msg for ok,msg in checks if not ok]
@@ -9865,15 +9825,14 @@ def annotate_video_leaders(table):
         if pool.empty:
             continue
         # 低い損切り幅だけでRRが過大になる銘柄を優先しない。
-        pool["_value"] = pool["銘柄判定"].map(valuation_display_rank)
         pool["_rr"] = pd.to_numeric(pool["利益幅/損失幅"], errors="coerce").clip(upper=5).fillna(-1)
         pool["_volume"] = pd.to_numeric(pool["出来高倍率"], errors="coerce").clip(upper=3).fillna(-1)
         pool["_code"] = pool["コード"].astype(str)
-        row = pool.sort_values(["_value", "_rr", "_volume", "_code"], ascending=[True, False, False, True], kind="stable").iloc[0]
+        row = pool.sort_values(["_rr", "_volume", "_code"], ascending=[False, False, True], kind="stable").iloc[0]
         evidence = {
             "うねり": "支持・抵抗の反復、支持帯付近で反発を確認",
             "モメンタム": "市場上昇、上向きMA75への押し目反発、出来高増・確定週上昇を確認",
-            "暴落・高配当割安": "市場・個別15%以上下落、大型・配当3%以上・割安、入力済みIR確認条件を通過",
+            "暴落・高配当": "市場・個別15%以上下落、大型・配当3%以上、入力済みIR確認条件を通過",
         }[strategy]
         reason = (f"{evidence}／条件{int(row['条件通過数'])}/{int(row['条件数'])}通過"
                   f"／{row['銘柄判定']}／利益幅÷損失幅{float(row['利益幅/損失幅']):.2f}倍"
@@ -9951,8 +9910,8 @@ def render_video_research():
     st.caption(f"調査範囲 {table['コード'].nunique()}銘柄。現在取得済みの範囲のみで、日本株全体を網羅した結果ではありません。")
     table=annotate_video_leaders(table)
     st.caption("★黄色の行は手法ごとの最有力研究候補。全条件通過銘柄から、銘柄判定→利益幅/損失幅（比較上限5倍）→出来高倍率（比較上限3倍）→同点はコード順で1銘柄を選びます。予測AIによる上昇確率ではありません。")
-    tabs=st.tabs(["うねり","モメンタム","暴落・高配当割安","業績6項目・確認事項"])
-    for panel,strategy in zip(tabs[:3],["うねり","モメンタム","暴落・高配当割安"]):
+    tabs=st.tabs(["うねり","モメンタム","暴落・高配当","業績6項目・確認事項"])
+    for panel,strategy in zip(tabs[:3],["うねり","モメンタム","暴落・高配当"]):
         with panel:
             part=table[table["手法"].eq(strategy)].copy()
             candidates=part[part["研究判定"].eq("研究候補（注文前IR確認）")]
@@ -10083,12 +10042,10 @@ def build_flow_research(prices, freshness, valuations, evidence, today):
         if not relative_ok: reasons.append('相対比較の有効銘柄10未満')
         reasons += [k.replace('条件_', '')+'未達' for k in checkcols if not bool(row.get(k, False))]
         label = str(row['銘柄判定'])
-        value_ok = any(k in label for k in ['割安','適正','妥当']) and '割高' not in label
-        if not value_ok: reasons.append('割高または企業価値未確認')
         ir_ok = str(row['IR確認']).startswith('確認済')
         if not ir_ok: reasons.append('公式IRの裏付け未確認')
         tech_ok = not row['データ確認'] and relative_ok and row['条件通過数'] == len(checkcols)
-        out.at[idx, '研究判定'] = '初期候補（注文前確認）' if tech_ok and value_ok and ir_ok else '技術条件通過・確認待ち' if tech_ok else '見送り'
+        out.at[idx, '研究判定'] = '初期候補（注文前確認）' if tech_ok and ir_ok else '技術条件通過・確認待ち' if tech_ok else '見送り'
         out.at[idx, '確認事項'] = '／'.join(reasons) if reasons else '当日の価格・ニュース・注文条件を確認'
     out = out.sort_values(['条件通過数','出来高倍率','コード'], ascending=[False,False,True], kind='stable')
     picks = out[out['研究判定'].eq('初期候補（注文前確認）')]
@@ -10127,7 +10084,7 @@ def render_flow_research():
     st.caption(f'取得済み{len(result)}銘柄を確認。データ鮮度・母集団の偏りにより候補が変わります。')
     candidates = result[result['研究判定'].eq('初期候補（注文前確認）')]
     if candidates.empty:
-        export_notice('info', '初期候補：該当なし。技術条件通過でもIR・企業価値未確認なら確認待ちです。')
+        export_notice('info', '初期候補：該当なし。技術条件通過でもIR未確認なら確認待ちです。')
     else:
         leader = candidates[candidates['注目'].fillna('').ne('')].iloc[0]
         export_notice('success', f"★ {leader['銘柄名']}（{leader['コード']}）：7条件通過。出来高 {leader['出来高倍率']:.2f}倍／母集団比 {leader['取得母集団比5日超過率%']:+.2f}%")
@@ -10164,7 +10121,7 @@ if show_legacy_research:
             st.caption(f"成長率2項目の取得 {complete_count}/{len(multibagger_audit)}銘柄。未取得は低成長と区別して保留します。")
         if multibagger_sources_paused():
             export_notice('warning', "業績取得先がアクセス制限中です。追加通信を停止しています。時間を空けて追加確認してください。未試行分は次回へ残します。")
-        st.caption("主要条件を満たし、FCF・D/E・営業利益率に欠損がある場合は暫定候補として表示します。企業価値・主要データ未確認は評価保留、取得済みの健全性指標が除外条件に該当すれば条件外です。")
+        st.caption("主要条件を満たし、FCF・D/E・営業利益率に欠損がある場合は暫定候補として表示します。主要データ未確認は評価保留、取得済みの健全性指標が除外条件に該当すれば条件外です。")
         render_multibagger_choice(multibagger_candidates)
         render_multibagger_cards(multibagger_candidates)
         st.caption("取得済み財務に成長率がない場合は、下のボタンでトレーダーズ・株探の無料公開業績表を追加確認できます。監視対象の一部を順番に確認します。")
@@ -10434,7 +10391,7 @@ with admin_tab:
         if isinstance(signal_value_df, pd.DataFrame) and not signal_value_df.empty:
             missing_finance = signal_value_df[~signal_value_df["ファンダ取得状態"].eq("OK")]
             if not missing_finance.empty:
-                export_notice('warning', f"財務指標を取得できない銘柄：{len(missing_finance)} / {len(signal_value_df)}。日足の鮮度とは別です。判定不能除外が有効なら新規買いを見送ります。")
+                export_notice('warning', f"財務指標を取得できない銘柄：{len(missing_finance)} / {len(signal_value_df)}。日足の鮮度とは別です。銘柄判定は売買条件に使用しません。")
                 with st.expander("財務取得不可の詳細", expanded=False):
                     show_stock_table(missing_finance[["コード", "銘柄名", "ファンダ取得状態", "Yahoo取得状態", "財務情報鮮度", "財務取得日時"]], use_container_width=True, hide_index=True, export_name='unavailable_financials')
         with st.expander("無料財務データの取得状況・情報源", expanded=False):
@@ -10989,9 +10946,9 @@ try:
             "企業価値参考表示件数":len(value_top50_df) if isinstance(value_top50_df,pd.DataFrame) else 0,
             "売買ロジック":live_trade_method, "Stoch不使用の試験採用":bool(replacement_live), "新規BUY対象":live_universe_mode + "の未保有株", "判定不能除外":bool(block_unrated), "流動性下限":int(min_turnover), "下降確認除外":bool(filter_downtrend), "クロス多発除外":bool(filter_churn), "購入予算方式":cap_mode,
             "最大保有銘柄数":"1銘柄" if simple_live or hybrid_live else "上限なし", "1銘柄購入予算":maxbuy, "通常注文予算":"上限なし（買付余力内）", "注文方式":execution_mode,
-            "IFDOCO参考利確率":ifd_take_profit,"BUY条件":"出来高・株価上昇・確定日足（抵抗線は設定）" if simple_live else live_trade_method + "＋全モード共通財務・日足確認" + ("＋クロス多発除外" if not replacement_live else ""),"管理者比較":"RSI5 / BB20 / 急騰予兆（すべて実売買には不使用）",
+            "IFDOCO参考利確率":ifd_take_profit,"BUY条件":"出来高・株価上昇・確定日足（抵抗線は設定）" if simple_live else live_trade_method + "＋全モード共通日足確認" + ("＋クロス多発除外" if not replacement_live else ""),"管理者比較":"RSI5 / BB20 / 急騰予兆（すべて実売買には不使用）",
             "安値切上げを新規BUYに使用":bool(signal_first and replacement_live),
-            "割高の新規BUY除外":not (simple_live or hybrid_live),
+            "割高の新規BUY除外":False,
             "SELL条件":("初期損切り＋最高確認終値トレーリング（翌朝寄り）" if simple_live else "全保有銘柄 / 前日までの20日安値を終値で割る または終値で含み損 -7.0%" if replacement_live else "全保有銘柄 / Slow Stoch DC または終値で含み損 -7.0%"),
             "旧49銘柄固定ユニバース使用":False,"検証済み45銘柄固定ユニバース使用":live_universe_mode == "固定45銘柄",
             "短期反転フィルター":bool(churn_filter),

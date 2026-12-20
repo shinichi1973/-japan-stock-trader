@@ -1,6 +1,6 @@
 # ============================================================
 # 日本株 AI投資アシスタント Ver.17.25.25
-# BUILD: VER17-25-27-NO-HOLDINGS-CONFIRMATION-FILTER-20261220
+# BUILD: VER17-25-28-VOLUME-TOP75-20261220
 #
 # 目的:
 #   企業価値AI + テンバガーAI + テクニカルAI
@@ -46,8 +46,8 @@ st.set_page_config(
     layout="wide",
 )
 
-VERSION = "17.25.27 出来高上昇・保有確認フィルター解除"
-BUILD = "VER17-25-27-NO-HOLDINGS-CONFIRMATION-FILTER-20261220"
+VERSION = "17.25.28 出来高上位75銘柄"
+BUILD = "VER17-25-28-VOLUME-TOP75-20261220"
 TOPIX_SCAN_LIMIT = 75
 HYBRID_METHOD = "ストキャスGC＋水平抵抗線突破"
 HYBRID_CAP_YEN = 500000
@@ -3266,7 +3266,7 @@ def render_allocation_research():
         n = st.number_input("拡大対象の取得件数", 200, 500, 350, 25, key="v1724_bt_n")
         if st.button("比較用：拡大対象＋45銘柄の5年日足を作成", key="v1724_export"):
             with st.spinner("拡大対象と5年日足を取得中…"):
-                broad = discover_japan_stock_universe(int(n))
+                broad = discover_japan_stock_universe(int(n), rank_by="turnover")
                 if broad.empty:
                     export_notice('error', "拡大対象を取得できません。後で再実行してください。")
                 else:
@@ -4104,8 +4104,8 @@ def selection_range_metrics(df):
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def discover_domestic_turnover_universe(scope, limit=TOPIX_SCAN_LIMIT):
-    """JPX構成一覧を国内売買代金順位で絞り、日足・財務取得の対象を決める。"""
+def discover_domestic_volume_universe(scope, limit=TOPIX_SCAN_LIMIT):
+    """JPX構成一覧を国内出来高順位で絞り、日足・財務取得の対象を決める。"""
     scope_name, load_constituents = {
         "topix": ("TOPIX", discover_topix_stock_universe),
         "topix_growth": ("TOPIX＋グロース", discover_topix_growth_stock_universe),
@@ -4116,8 +4116,8 @@ def discover_domestic_turnover_universe(scope, limit=TOPIX_SCAN_LIMIT):
     selected = []
     for page in range(1, 31):
         response = requests.get(
-            "https://finance.yahoo.co.jp/stocks/ranking/tradingValueHigh",
-            params={"market": "all", "page": page},
+            "https://finance.yahoo.co.jp/stocks/ranking/volume",
+            params={"market": "all", "term": "daily", "page": page},
             headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
         response.raise_for_status()
         # SSRランキングの銘柄リンクを文書順に読み取る（JSON内の順不同コードは使わない）。
@@ -4127,15 +4127,15 @@ def discover_domestic_turnover_universe(scope, limit=TOPIX_SCAN_LIMIT):
                 selected.append(c)
             if len(selected) == limit:
                 out = topix.set_index("コード").loc[selected].reset_index()
-                out["売買代金順位"] = np.arange(1, limit + 1)
-                out["選定情報源"] = "JPX構成一覧＋Yahoo!ファイナンス日本版売買代金順位"
-                scope_note = f"{scope_name}内の売買代金上位{limit}。ランキングは取得時点（日中は進行中）、買いサインは最新確定日足。"
+                out["出来高順位"] = np.arange(1, limit + 1)
+                out["選定情報源"] = "JPX構成一覧＋Yahoo!ファイナンス日本版出来高順位"
+                scope_note = f"{scope_name}内の出来高上位{limit}。ランキングは取得時点（日中は進行中）、買いサインは最新確定日足。"
                 source_note = topix.attrs.get("universe_notice", "")
                 out.attrs["universe_notice"] = " ".join(filter(None, (scope_note, source_note)))
                 return out
         if not found:
             break
-    raise ValueError(f"国内売買代金ランキングから対象{limit}件中{len(selected)}件のみ確認。対象範囲が未確定のため新規買いを停止します。")
+    raise ValueError(f"国内出来高ランキングから対象{limit}件中{len(selected)}件のみ確認。対象範囲が未確定のため新規買いを停止します。")
 
 
 def signal_first_candidates(data, held_codes, min_turnover=0, filter_downtrend=False, filter_churn=False, replacement=False):
@@ -4612,12 +4612,14 @@ def discover_topix_nikkei225_stock_universe():
                                  discover_nikkei225_stock_universe()))
 
 
-@st.cache_data(ttl=21600, show_spinner=False)
-def discover_japan_stock_universe(limit=350):
-    """TradingView日本株スキャナーから売買代金上位の普通株を取得する。
+@st.cache_data(ttl=1800, show_spinner=False)
+def discover_japan_stock_universe(limit=350, rank_by="volume"):
+    """TradingView日本株スキャナーから出来高上位（旧研究指定時は売買代金順）の東証普通株を取得する。
     旧49銘柄へ黙ってフォールバックすると「本物のTOP75」ではなくなるため、失敗時は空を返す。
     """
     limit = int(np.clip(limit, TOPIX_SCAN_LIMIT, 500))
+    if rank_by not in ("volume", "turnover"):
+        raise ValueError("不明なランキング方式")
     columns = ["name", "description", "close", "volume", "Value.Traded", "market_cap_basic", "exchange"]
     payload = {
         "filter": [{"left": "type", "operation": "equal", "right": "stock"}],
@@ -4625,8 +4627,8 @@ def discover_japan_stock_universe(limit=350):
         "markets": ["japan"],
         "symbols": {"query": {"types": []}, "tickers": []},
         "columns": columns,
-        "sort": {"sortBy": "Value.Traded", "sortOrder": "desc"},
-        "range": [0, limit],
+        "sort": {"sortBy": "volume" if rank_by == "volume" else "Value.Traded", "sortOrder": "desc"},
+        "range": [0, min(limit * 2, 1000)],
     }
     headers = {
         "Accept": "application/json", "Content-Type": "application/json",
@@ -4645,13 +4647,13 @@ def discover_japan_stock_universe(limit=350):
             ex, raw_code = sym.split(":", 1)
             c = raw_code.strip().upper()
             # 東証の通常の4桁/英数字コードだけを採用。ETF等はscanner側type=stockで大半を除外。
-            if not re.fullmatch(r"[0-9A-Z]{4}", c):
+            if not re.fullmatch(r"[0-9A-Z]{4}", c) or ex.upper() != "TSE":
                 continue
             d = dict(zip(columns, vals))
             px = safe_float(d.get("close"))
             vol = safe_float(d.get("volume"), 0.0)
             traded = safe_float(d.get("Value.Traded"))
-            if not np.isfinite(px) or px <= 0 or vol <= 0:
+            if not np.isfinite(px) or px <= 0 or not np.isfinite(vol) or vol <= 0:
                 continue
             if not np.isfinite(traded) or traded <= 0:
                 traded = px * vol
@@ -4668,7 +4670,14 @@ def discover_japan_stock_universe(limit=350):
         if not rows:
             return pd.DataFrame()
         df = pd.DataFrame(rows).drop_duplicates("コード", keep="first")
-        return df.sort_values("売買代金", ascending=False).head(limit).reset_index(drop=True)
+        rank_col = "出来高" if rank_by == "volume" else "売買代金"
+        df = df.sort_values([rank_col, "コード"], ascending=[False, True]).head(limit).reset_index(drop=True)
+        if len(df) < limit:
+            return pd.DataFrame()
+        df[rank_col + "順位"] = np.arange(1, len(df)+1)
+        df["選定情報源"] = "TradingView東証株・" + rank_col + "順"
+        df.attrs["universe_notice"] = f"東証普通株の{rank_col}上位{limit}銘柄（取得時点のランキング。日中は進行中）。買い判定は確定日足を使用します。"
+        return df
     except Exception:
         return pd.DataFrame()
 
@@ -5989,7 +5998,7 @@ def simple_entry_metrics(x, volume_multiple=2.0, breakout=True):
     m = {"基準日": str(a.index[-1].date()), "現在株価": float(last.Close),
          "出来高倍率": vol, "株価上昇率%": change, "陽線": bool(last.Close > last.Open),
          "抵抗線": resistance, "抵抗線突破": bool(last.Close > resistance),
-         "初動日安値": float(last.Low), "順位用売買代金": float(last.Close * last.Volume)}
+         "初動日安値": float(last.Low), "順位用出来高": float(last.Volume), "順位用売買代金": float(last.Close * last.Volume)}
     why = []
     if vol < volume_multiple: why.append("出来高不足")
     if not (1 - 1e-9 <= change <= 5 + 1e-9): why.append("上昇率1〜5%外")
@@ -6046,7 +6055,9 @@ def simple_production_decision(data, universe_df, holdings, volume_multiple, bre
     targets = set(universe_df["コード"].astype(str)) if "コード" in universe_df else set()
     labels = value_top50_df.drop_duplicates("コード").set_index("コード")["割安判定"].to_dict() if {"コード","割安判定"}.issubset(value_top50_df.columns) else {}
     rows, candidates, sells, holding_status = [], [], [], []
-    for c in sorted(targets | set(holdings)):
+    ordered_codes = list(dict.fromkeys(universe_df["コード"].astype(str))) if "コード" in universe_df else []
+    rank_map = {c: i for i, c in enumerate(ordered_codes, 1)}
+    for c in ordered_codes + sorted(set(holdings) - targets):
         t = c + ".T"
         x = simple_confirmed_ohlcv(data.get(t))
         m, why = simple_entry_metrics(x, volume_multiple, breakout)
@@ -6055,7 +6066,7 @@ def simple_production_decision(data, universe_df, holdings, volume_multiple, bre
             why = "保有中"
         elif holdings:
             why = "1銘柄運用：保有中のため新規買いなし"
-        audit = {"コード":c, "銘柄名":name(t), "監視対象":"保有" if c in holdings else "監視対象",
+        audit = {"コード":c, "銘柄名":name(t), "監視対象":"保有" if c in holdings else "監視対象", "監視出来高順位":rank_map.get(c),
                  "採用方式の買いシグナル":raw, "現行買い":raw, "改善買い":False,
                  "銘柄判定":labels.get(c,"— 未算定"), "割高除外":False, "最終買い":False,
                  "買い見送り理由":why, "現行売り":False, "改善売り":False, **m}
@@ -6081,7 +6092,7 @@ def simple_production_decision(data, universe_df, holdings, volume_multiple, bre
                 and len({f.index[-1] for f in confirmed_frames if not f.empty})==1)
     buy = pd.DataFrame()
     if candidates:
-        ranked = pd.DataFrame(candidates).sort_values(["順位用売買代金","コード"],ascending=[False,True])
+        ranked = pd.DataFrame(candidates).sort_values(["順位用出来高","コード"],ascending=[False,True])
         top = ranked.head(1)
         if complete:
             plan = build_fixed45_purchase_plan(top,buying_power,assets,[],None,execution_mode,None,
@@ -6095,7 +6106,7 @@ def simple_production_decision(data, universe_df, holdings, volume_multiple, bre
             if row["コード"] in set(ranked["コード"]):
                 selected = complete and row["コード"] == top.iloc[0]["コード"]
                 row["最終買い"] = bool(selected)
-                row["買い見送り理由"] = "" if selected else "全75銘柄の確定日足確認待ち" if not complete else "売買代金1位以外"
+                row["買い見送り理由"] = "" if selected else "全75銘柄の確定日足確認待ち" if not complete else "出来高1位以外"
     return buy,pd.DataFrame(sells),pd.DataFrame(rows),pd.DataFrame(holding_status),complete
 
 
@@ -6182,8 +6193,8 @@ for _key, _fixed in {
     st.session_state[_key] = _fixed
 with admin_tab:
     with st.expander("⚙ 購入額・注文方式", expanded=False):
-        live_universe_mode = st.selectbox("新規買いの監視対象", ["TOPIX＋グロース売買代金上位・値動きが大きい＋買いサイン", "TOPIX＋日経225＋グロースからAI選定TOP75", "東証全体の売買代金TOP75"], index=2, key="v172524_universe")
-        signal_first = live_universe_mode == "TOPIX＋グロース売買代金上位・値動きが大きい＋買いサイン"
+        live_universe_mode = st.selectbox("新規買いの監視対象", ["TOPIX＋グロース出来高上位・値動きが大きい＋買いサイン", "TOPIX＋日経225＋グロースからAI選定TOP75", "東証全体の出来高TOP75"], index=2, key="v172528_universe")
+        signal_first = live_universe_mode == "TOPIX＋グロース出来高上位・値動きが大きい＋買いサイン"
         live_trade_method = st.selectbox("売買ロジック", [SIMPLE_METHOD, HYBRID_METHOD, "現行Stoch GC/DC", "55日高値更新＋MA200（試験採用）"], key="v172524_method")
         simple_live = live_trade_method == SIMPLE_METHOD
         simple_volume = st.selectbox("出来高倍率（前20日平均比）",[1.5,2.0,3.0],index=1,key="simple_volume",disabled=not simple_live)
@@ -6193,8 +6204,8 @@ with admin_tab:
         simple_trail = st.selectbox("トレーリング幅（%）",[3.0,5.0,8.0,0.0],key="simple_trail",disabled=not simple_live)
         if simple_live:
             signal_first = False
-            live_universe_mode = "東証全体の売買代金TOP75"
-            st.caption("主方式：1銘柄。前日比+1〜5%・陽線・出来高急増。設定変更は追加検証対象です。")
+            live_universe_mode = "東証全体の出来高TOP75"
+            st.caption("主方式：出来高上位75銘柄から条件通過後の確定日足出来高1位を選定。前日比+1〜5%・陽線・出来高急増。変更後の成績は未検証です。")
         hybrid_live = live_trade_method == HYBRID_METHOD
         hybrid_market_filter = st.checkbox("米S&P 500が0.75%以上下落した朝は新規買いを見送る", value=True, key="v172522_sp_filter", disabled=not hybrid_live)
         replacement_live = live_trade_method == "55日高値更新＋MA200（試験採用）"
@@ -6268,7 +6279,7 @@ with admin_tab:
         universe_size = TOPIX_SCAN_LIMIT
         export_metric(c1, "日足・財務を取得する新規監視対象", f"上位{TOPIX_SCAN_LIMIT}銘柄")
         c2.caption("保有銘柄は監視対象外でも売り判定のため取得します。")
-        st.caption(f"監視対象：国内売買代金上位{TOPIX_SCAN_LIMIT}。GC・水平抵抗線突破方式では20日売買代金中央値を流動性条件に使います。")
+        st.caption(f"監視対象：国内出来高上位{TOPIX_SCAN_LIMIT}。GC・水平抵抗線突破方式では20日売買代金中央値を流動性条件に使います。")
         if hybrid_live:
             st.caption("保有中の売りは10営業日後の引け、または終値7%損切りの翌寄りです。")
         churn_filter = st.checkbox("短期クロス反転が多い銘柄を新規買いTOP75から除外", value=False, key="v1716_churn_filter", disabled=True)
@@ -6314,9 +6325,9 @@ if run_clicked:
     universe_error = ""
     try:
         if signal_first:
-            universe_df = discover_domestic_turnover_universe("topix_growth")
+            universe_df = discover_domestic_volume_universe("topix_growth")
         elif live_universe_mode == "TOPIX＋日経225＋グロースからAI選定TOP75":
-            universe_df = discover_domestic_turnover_universe("ai")
+            universe_df = discover_domestic_volume_universe("ai")
         else:
             universe_df = discover_japan_stock_universe(int(universe_size))
     except Exception as exc:
@@ -8158,17 +8169,17 @@ def render_bottom_trade_decisions(result, valuations, holdings, verified):
 def render_bottom_research(valuations, holdings=None, verified=False):
     st.subheader('底打ち・上昇転換ランキング〈研究〉')
     st.caption('独立売買判定を追加。通常タブの売買・株数には反映しません。研究点は勝率ではありません。確定日足で判定します。')
-    st.write('TOPIX内の取得時点の売買代金上位75銘柄を先に選抜し、確定日足で底打ち・上昇転換を採点します。表の売買代金順位は選抜内の20日平均（終値×出来高の概算）です。')
+    st.write('TOPIX内の取得時点の出来高上位75銘柄を先に選抜し、確定日足で底打ち・上昇転換を採点します。表の売買代金順位は選抜内の20日平均（終値×出来高の概算）です。')
     st.caption('基準日が同じ調整済み日足は保存分を再利用します。相対評価はTOPIX連動ETF（1306）の調整後20日騰落率と比較します。')
     if st.button('TOPIX上位75銘柄の研究ランキングを更新', key='v172521_bottom_run'):
         st.session_state.pop('v172451_bottom_result', None)
         try:
-            with st.spinner('TOPIX売買代金上位75銘柄と比較用ETFの日足を確認中…'):
+            with st.spinner('TOPIX出来高上位75銘柄と比較用ETFの日足を確認中…'):
                 session = latest_tse_session_status()
                 if not session.get('confirmed') or pd.isna(session.get('session_date')):
                     raise ValueError('直近東証日の確定を確認できません。朝または16時以降に再実行してください。')
                 target = str(pd.Timestamp(session['session_date']).date())
-                universe = discover_domestic_turnover_universe("topix")
+                universe = discover_domestic_volume_universe("topix")
                 ts = tuple(dict.fromkeys(universe['ticker'].astype(str).tolist() + ['1306.T'] + [str(c) + '.T' for c in (holdings or {})]))
                 started = time.perf_counter()
                 frames = download_bottom_research(ts, target)
@@ -8228,7 +8239,7 @@ def render_bottom_research(valuations, holdings=None, verified=False):
     with st.expander('判定ルール・本番採用前の確認', expanded=False):
         st.write('底の形40点（安値更新停止20・安値切上げ20）、上昇転換30点（高値突破15・5日線改善10・RSI改善5）、出来高20点、対ETF強さ10点。')
         st.write('安値切上げは底から6営業日以上経過後、直近3日安値がその前3日安値を上回る条件。底から12%超上昇は購入検討保留。数値は未検証の初期設定です。')
-        st.write('本番採用前に、過去時点の構成銘柄・売買代金順位を使い、翌営業日約定・費用込みで現行Stochと比較してください。今回の研究ランキングだけでは優位性を確認できません。')
+        st.write('本番採用前に、過去時点の構成銘柄・出来高順位を使い、翌営業日約定・費用込みで現行Stochと比較してください。今回の研究ランキングだけでは優位性を確認できません。')
 
 
 
@@ -8557,6 +8568,7 @@ def render_sbi_buy_signals(data, held_codes, refresh, value_by_code, buying_powe
 if simple_live:
     with main_tab:
         st.subheader("上昇初動｜今日の買い候補")
+        st.caption("東証出来高TOP75を監視し、条件通過銘柄の確定日足出来高1位を選定します。")
         st.caption(f"出来高 {simple_volume:g}倍以上・前日比+1〜5%・陽線" + ("・20日高値突破" if simple_breakout else "（抵抗線条件なし・未検証）"))
         if not simple_complete:
             st.warning("東証TOP75の全日足確認が完了していません。新規買いは保留します。")
@@ -8572,7 +8584,7 @@ if simple_live:
             _b.metric("株価上昇",f"{_top['株価上昇率%']:+.2f}%")
             _c.metric("参考購入株数",str(int(_top["参考購入株数"])) if pd.notna(_top["参考購入株数"]) else "余力未入力")
             st.caption("翌営業日寄り付きの参考候補です。保有なしの確認は不要ですが、実際の注文前に保有・注文残・余力をご確認ください。自動発注は行いません。")
-            export_dataframe(buy_view[[c for c in ["基準日","コード","銘柄名","現在株価","出来高倍率","株価上昇率%","抵抗線","初動日安値","参考購入株数","注文区分","買付可否","見送り理由"] if c in buy_view]],hide_index=True,use_container_width=True,export_name="simple_buy")
+            export_dataframe(buy_view[[c for c in ["基準日","コード","銘柄名","現在株価","順位用出来高","出来高倍率","株価上昇率%","抵抗線","初動日安値","参考購入株数","注文区分","買付可否","見送り理由"] if c in buy_view]],hide_index=True,use_container_width=True,export_name="simple_buy")
         st.subheader("売り・保有状況")
         st.caption(f"初期損切り：{simple_stop_kind}" + (f" −{simple_stop:g}%" if simple_stop_kind=="買値からの下落" else "") + f"／利益+3%到達後、最高確認終値から{simple_trail:g}%追尾（0は追尾なし）。60営業日上限。")
         st.warning("S株は確定終値で判定し翌営業日寄りで売却。日中即時売却や損切り価格での約定は保証されません。取得日・取得単価・分割等を確認してください。")
@@ -9121,7 +9133,7 @@ def rebound_research(prices, ranks, evidence, threshold, *, include_trades=True,
     return pd.DataFrame(signals), pd.DataFrame(trades), excluded
 
 
-REBOUND_RANK_URL = "https://finance.yahoo.co.jp/stocks/ranking/tradingValueHigh"
+REBOUND_RANK_URL = "https://finance.yahoo.co.jp/stocks/ranking/volume"
 
 
 def rebound_rank_complete(rows, target, limit=REBOUND_RANK_LIMIT):
@@ -9154,7 +9166,7 @@ def rebound_market_rank(target):
     previous_rank = 0
     first_updated = None
     for page in range(1, 11):
-        url = f"{REBOUND_RANK_URL}?market=all&page={page}"
+        url = f"{REBOUND_RANK_URL}?market=all&term=daily&page={page}"
         attempt = {"取得元": url, "対象取引日": target, "基準日": "", "取得元更新日時": "",
                    "取得件数": 0, "失敗理由": ""}
         diagnostics.append(attempt)
@@ -9230,7 +9242,7 @@ def rebound_auto_evidence(ticker, target):
 
 def rebound_snapshot_path():
     root = os.environ.get("DAILY_CACHE_DIR") or os.path.join(tempfile.gettempdir(), "jp_stock_daily_cache_v21")
-    return os.path.join(root, "rebound_research")
+    return os.path.join(root, "rebound_research_volume")
 
 
 def rebound_save_snapshot(target, rows, evidence, ranking_diagnostics):
@@ -9389,12 +9401,12 @@ def rebound_detail_display(recent):
             detail[column] = detail[column].map(
                 lambda value: f"{value:,.2f}".rstrip("0").rstrip(".") + "円" if pd.notna(value) else "—")
     detail["急落率%"] = detail["急落率%"].map(lambda value: f"{value:.2f}%")
-    return detail[columns].rename(columns={"急落率%": "急落率", "順位": "売買代金順位"})
+    return detail[columns].rename(columns={"急落率%": "急落率", "順位": "出来高順位"})
 
 
 def render_rebound_research(data, buying_power):
     threshold = st.number_input("急落率の下限（%）", 3.0, 30.0, 7.0, .5, key="rebound_threshold")
-    st.caption("東証の売買代金TOP75と確定日足を自動取得します。")
+    st.caption("東証の出来高TOP75と確定日足を自動取得します。")
     diagnostic = {"取得元": REBOUND_RANK_URL, "対象取引日": "", "基準日": "", "取得件数": 0,
                   "状態": "確認済み", "失敗理由": ""}
     dow_rows = []
@@ -9562,7 +9574,7 @@ def verify_dow_future_data(prices, ranks, evidence, threshold, original_rows):
 def render_dow_research(result):
     st.caption("急落反発研究の下げ止まり候補を、当日から5営業日後まで追跡します。"
                "左右2営業日で山・谷を確定し、安値切り上げと終値での戻り高値突破を確認します。"
-               "買い判定には当日の売買代金TOP75への採用も必要です。")
+               "買い判定には当日の出来高TOP75への採用も必要です。")
     if result is None:
         st.info("確定TOP75と日足の自動取得を待っています。急落反発研究タブで取得状況を確認できます。")
         return
@@ -10423,7 +10435,7 @@ with admin_tab:
                 admin_judgement_table(value_full, "v7_value_full", 560)
 
         with st.expander("🧪 5年OOS検証メモ", expanded=False):
-            st.caption("TOPIX＋日経225＋グロースモードではAI上位75銘柄を新規買い監視対象に使用します。その他の売買代金上位モードでは企業価値は参考表示です。現在の構成一覧を過去に流用した検証は、過去の選定を再現しません。")
+            st.caption("現在の監視対象は出来高上位75銘柄です。企業価値は参考表示です。以下は旧方式の検証結果で、変更後の成績ではありません。現在の構成一覧を過去に流用した検証は、過去の選定を再現しません。")
             st.write("採用値：流動性45% / トレンド30% / 値動き安定性25%")
             st.write("学習期間：+54.27% / PF 2.10 / 最大DD -10.04% / 257決済")
             st.write("OOS期間：+16.10% / PF 1.89 / 最大DD -5.25% / 81決済")
@@ -10998,7 +11010,7 @@ try:
         if not simple_live:
             zf.writestr("reference_ifdoco.csv",build_reference_ifdoco(buy_view, ifd_take_profit, 7.0).to_csv(index=False,encoding="utf-8-sig"))
         else:
-            zf.writestr("simple_settings.csv",pd.DataFrame([{"出来高倍率":simple_volume,"抵抗線条件":simple_breakout,"損切り基準":simple_stop_kind,"損切り率%":simple_stop,"追尾幅%":simple_trail,"最大保有":1,"最長営業日":60,"注文":"翌朝寄り","保有確認フィルター":False}]).to_csv(index=False,encoding="utf-8-sig"))
+            zf.writestr("simple_settings.csv",pd.DataFrame([{"出来高倍率":simple_volume,"抵抗線条件":simple_breakout,"損切り基準":simple_stop_kind,"損切り率%":simple_stop,"追尾幅%":simple_trail,"最大保有":1,"最長営業日":60,"注文":"翌朝寄り","保有確認フィルター":False,"監視対象":"出来高TOP75","候補順位":"確定足出来高降順"}]).to_csv(index=False,encoding="utf-8-sig"))
         zf.writestr("simple_sell_candidates.csv" if simple_live else "stoch_sell_candidates.csv",sell_view.to_csv(index=False,encoding="utf-8-sig"))
         compare_export = indicator_compare_df.copy() if isinstance(indicator_compare_df, pd.DataFrame) else pd.DataFrame()
         zf.writestr("indicator_compare_candidates.csv", compare_export.to_csv(index=False,encoding="utf-8-sig"))

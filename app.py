@@ -1,6 +1,6 @@
 # ============================================================
 # 日本株 AI投資アシスタント Ver.17.25.25
-# BUILD: VER17-25-26-NO-VALUATION-FILTER-20261220
+# BUILD: VER17-25-27-NO-HOLDINGS-CONFIRMATION-FILTER-20261220
 #
 # 目的:
 #   企業価値AI + テンバガーAI + テクニカルAI
@@ -46,8 +46,8 @@ st.set_page_config(
     layout="wide",
 )
 
-VERSION = "17.25.26 出来高上昇・銘柄判定フィルター解除"
-BUILD = "VER17-25-26-NO-VALUATION-FILTER-20261220"
+VERSION = "17.25.27 出来高上昇・保有確認フィルター解除"
+BUILD = "VER17-25-27-NO-HOLDINGS-CONFIRMATION-FILTER-20261220"
 TOPIX_SCAN_LIMIT = 75
 HYBRID_METHOD = "ストキャスGC＋水平抵抗線突破"
 HYBRID_CAP_YEN = 500000
@@ -6039,7 +6039,7 @@ def simple_exit_metrics(x, holding, stop_pct=1.0, trail_pct=3.0, stop_kind="買�
             "現在株価": px, "損益率%": (px/avg-1)*100, "保有営業日": len(held)}, ""
 
 
-def simple_production_decision(data, universe_df, holdings, holdings_ok, volume_multiple, breakout,
+def simple_production_decision(data, universe_df, holdings, volume_multiple, breakout,
                                stop_pct, trail_pct, stop_kind, buying_power, assets, ready,
                                execution_mode, value_top50_df, now):
     """Shared production/replay function; no network access or old indicators."""
@@ -6055,8 +6055,6 @@ def simple_production_decision(data, universe_df, holdings, holdings_ok, volume_
             why = "保有中"
         elif holdings:
             why = "1銘柄運用：保有中のため新規買いなし"
-        elif not holdings_ok:
-            why = "保有状況の確認待ち"
         audit = {"コード":c, "銘柄名":name(t), "監視対象":"保有" if c in holdings else "監視対象",
                  "採用方式の買いシグナル":raw, "現行買い":raw, "改善買い":False,
                  "銘柄判定":labels.get(c,"— 未算定"), "割高除外":False, "最終買い":False,
@@ -6087,20 +6085,17 @@ def simple_production_decision(data, universe_df, holdings, holdings_ok, volume_
         top = ranked.head(1)
         if complete:
             plan = build_fixed45_purchase_plan(top,buying_power,assets,[],None,execution_mode,None,
-                                               order_inputs_ready=ready and holdings_ok,preserve_order=True)
+                                               order_inputs_ready=ready,preserve_order=True)
             buy = plan.merge(top[[k for k in top if k not in plan or k=="コード"]],on="コード",how="left")
             buy["参考購入株数"] = buy["購入株数"]
             buy["参考S株数"] = buy["購入株数"].where(buy["注文区分"].str.startswith("S株"),0)
             buy["概算購入額"] = buy["予定購入額"]
             buy["順位"] = 1
-            if not holdings_ok:
-                buy["買付可否"] = "🟡 保有・注文残確認待ち"
-                buy["見送り理由"] = "設定で本日の保有なし・注文残なしを確認"
         for row in rows:
             if row["コード"] in set(ranked["コード"]):
-                selected = complete and holdings_ok and row["コード"] == top.iloc[0]["コード"]
+                selected = complete and row["コード"] == top.iloc[0]["コード"]
                 row["最終買い"] = bool(selected)
-                row["買い見送り理由"] = "" if selected else "全75銘柄の確定日足確認待ち" if not complete else "保有状況の確認待ち" if not holdings_ok else "売買代金1位以外"
+                row["買い見送り理由"] = "" if selected else "全75銘柄の確定日足確認待ち" if not complete else "売買代金1位以外"
     return buy,pd.DataFrame(sells),pd.DataFrame(rows),pd.DataFrame(holding_status),complete
 
 
@@ -6221,7 +6216,7 @@ with admin_tab:
                 st.number_input("保有株数",min_value=0,step=1,key="simple_manual_shares")
                 st.date_input("実際の取得日",key="simple_manual_date")
                 if _manual_error: st.warning(_manual_error)
-            st.checkbox("本日、保有なし・注文残なしを確認（CSV不要）",key="simple_flat_"+str(tokyo_now().date()))
+            st.caption("保有なしの確認操作・CSV登録は新規買い候補の表示に不要です。登録済みの保有銘柄があれば1銘柄運用のため新規買いを停止します。")
         min_turnover = st.number_input("買い候補の20日売買代金下限（円・最低1億円）", 100000000, 10000000000, 100000000, 10000000, key="v172416_liquidity", disabled=not (signal_first or hybrid_live))
         filter_downtrend = False  # 下降トレンドによる新規買い除外を解除
         filter_churn = not replacement_live and not simple_live
@@ -6496,7 +6491,6 @@ if not daily_acquisition_df.empty:
 # ------------------------------------------------------------
 hybrid_us_snapshot = (hybrid_sp500_snapshot(int(tokyo_now().timestamp()) // 300)
                       if hybrid_live and hybrid_market_filter and data else (None, np.nan))
-simple_holdings_ok = bool(not confirmed and not _manual_error and not parse_errors and sbi_warning_df.empty and st.session_state.get("simple_flat_"+str(tokyo_now().date()),False))
 # PARITY_INPUT_CAPTURE
 _parity_input_names = (
     "data", "value_top50_df", "universe_df", "short_confirmed", "all_held_codes",
@@ -6505,7 +6499,7 @@ _parity_input_names = (
     "short_buying_power", "current_assets", "purchase_cap", "execution_mode",
     "lot_cap", "order_inputs_ready", "live_trade_method", "STOCK_NAMES",
     "hybrid_live", "hybrid_market_filter", "hybrid_us_snapshot",
-    "simple_live", "simple_volume", "simple_breakout", "simple_stop_kind", "simple_stop", "simple_trail", "simple_holdings_ok",
+    "simple_live", "simple_volume", "simple_breakout", "simple_stop_kind", "simple_stop", "simple_trail",
 )
 _parity_inputs = {k: globals()[k] for k in _parity_input_names}
 _parity_clock = tokyo_now()
@@ -6514,7 +6508,7 @@ _parity_clock = tokyo_now()
 held_code_set = set(map(str, held_codes))
 if simple_live:
     buy_view,sell_view,signal_audit_df,simple_holding_df,simple_complete = simple_production_decision(
-        data,universe_df,short_confirmed,simple_holdings_ok,simple_volume,simple_breakout,
+        data,universe_df,short_confirmed,simple_volume,simple_breakout,
         simple_stop,simple_trail,simple_stop_kind,short_buying_power,current_assets,
         order_inputs_ready,execution_mode,value_top50_df,tokyo_now())
     signal_audit_rows = signal_audit_df.to_dict("records")
@@ -8568,18 +8562,16 @@ if simple_live:
             st.warning("東証TOP75の全日足確認が完了していません。新規買いは保留します。")
         if short_confirmed:
             st.info("保有中のため新規買いを停止しています。売り条件を下で確認してください。")
-        elif not simple_holdings_ok:
-            st.info("設定・検証で本日の保有なし・注文残なしを確認してください。")
         if buy_view.empty:
             st.info("本日の新規買い候補なし（条件未達、または確認待ち）。")
         else:
             _top = buy_view.iloc[0]
-            (st.success if simple_holdings_ok else st.info)(f"最有力1銘柄：{_top['コード']} {_top['銘柄名']}")
+            st.success(f"最有力1銘柄：{_top['コード']} {_top['銘柄名']}")
             _a,_b,_c=st.columns(3)
             _a.metric("出来高倍率",f"{_top['出来高倍率']:.2f}倍")
             _b.metric("株価上昇",f"{_top['株価上昇率%']:+.2f}%")
             _c.metric("参考購入株数",str(int(_top["参考購入株数"])) if pd.notna(_top["参考購入株数"]) else "余力未入力")
-            st.caption("翌営業日寄り付きの参考候補です。自動発注は行いません。")
+            st.caption("翌営業日寄り付きの参考候補です。保有なしの確認は不要ですが、実際の注文前に保有・注文残・余力をご確認ください。自動発注は行いません。")
             export_dataframe(buy_view[[c for c in ["基準日","コード","銘柄名","現在株価","出来高倍率","株価上昇率%","抵抗線","初動日安値","参考購入株数","注文区分","買付可否","見送り理由"] if c in buy_view]],hide_index=True,use_container_width=True,export_name="simple_buy")
         st.subheader("売り・保有状況")
         st.caption(f"初期損切り：{simple_stop_kind}" + (f" −{simple_stop:g}%" if simple_stop_kind=="買値からの下落" else "") + f"／利益+3%到達後、最高確認終値から{simple_trail:g}%追尾（0は追尾なし）。60営業日上限。")
@@ -11006,7 +10998,7 @@ try:
         if not simple_live:
             zf.writestr("reference_ifdoco.csv",build_reference_ifdoco(buy_view, ifd_take_profit, 7.0).to_csv(index=False,encoding="utf-8-sig"))
         else:
-            zf.writestr("simple_settings.csv",pd.DataFrame([{"出来高倍率":simple_volume,"抵抗線条件":simple_breakout,"損切り基準":simple_stop_kind,"損切り率%":simple_stop,"追尾幅%":simple_trail,"最大保有":1,"最長営業日":60,"注文":"翌朝寄り","保有確認":simple_holdings_ok}]).to_csv(index=False,encoding="utf-8-sig"))
+            zf.writestr("simple_settings.csv",pd.DataFrame([{"出来高倍率":simple_volume,"抵抗線条件":simple_breakout,"損切り基準":simple_stop_kind,"損切り率%":simple_stop,"追尾幅%":simple_trail,"最大保有":1,"最長営業日":60,"注文":"翌朝寄り","保有確認フィルター":False}]).to_csv(index=False,encoding="utf-8-sig"))
         zf.writestr("simple_sell_candidates.csv" if simple_live else "stoch_sell_candidates.csv",sell_view.to_csv(index=False,encoding="utf-8-sig"))
         compare_export = indicator_compare_df.copy() if isinstance(indicator_compare_df, pd.DataFrame) else pd.DataFrame()
         zf.writestr("indicator_compare_candidates.csv", compare_export.to_csv(index=False,encoding="utf-8-sig"))

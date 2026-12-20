@@ -1,6 +1,6 @@
 # ============================================================
-# 日本株 AI投資アシスタント Ver.17.25.24
-# BUILD: VER17-25-24-VOLUME-MOMENTUM-20261220
+# 日本株 AI投資アシスタント Ver.17.25.25
+# BUILD: VER17-25-25-VOLUME-MOMENTUM-FIX-20261220
 #
 # 目的:
 #   企業価値AI + テンバガーAI + テクニカルAI
@@ -41,13 +41,13 @@ import streamlit as st
 import yfinance as yf
 
 st.set_page_config(
-    page_title="日本株 AI投資アシスタント Ver.17.25.24",
+    page_title="日本株 AI投資アシスタント Ver.17.25.25",
     page_icon="📈",
     layout="wide",
 )
 
-VERSION = "17.25.24 出来高上昇・損小利大"
-BUILD = "VER17-25-24-VOLUME-MOMENTUM-20261220"
+VERSION = "17.25.25 出来高上昇・損小利大"
+BUILD = "VER17-25-25-VOLUME-MOMENTUM-FIX-20261220"
 TOPIX_SCAN_LIMIT = 75
 HYBRID_METHOD = "ストキャスGC＋水平抵抗線突破"
 HYBRID_CAP_YEN = 500000
@@ -5958,7 +5958,7 @@ st.markdown(
 )
 
 
-# Ver17.25.24: production entry/exit rules are isolated from legacy indicators.
+# Ver17.25.25: production entry/exit rules are isolated from legacy indicators.
 SIMPLE_METHOD = "出来高＋株価上昇（損小利大）"
 
 
@@ -6518,6 +6518,8 @@ _parity_input_names = (
 _parity_inputs = {k: globals()[k] for k in _parity_input_names}
 _parity_clock = tokyo_now()
 # PARITY_DECISION_BEGIN
+# 共通：管理者タブなども参照するため、売買方式を問わず定義する。
+held_code_set = set(map(str, held_codes))
 if simple_live:
     buy_view,sell_view,signal_audit_df,simple_holding_df,simple_complete = simple_production_decision(
         data,universe_df,short_confirmed,simple_holdings_ok,simple_volume,simple_breakout,
@@ -6581,7 +6583,6 @@ else:
     signal_meta_by_code = signal_value_df.set_index("コード").to_dict("index") if not signal_value_df.empty else {}
     extract_reason_by_code = signal_first_audit_df.set_index("コード")["抽出除外理由"].to_dict() if not signal_first_audit_df.empty else {}
     value_unrated_count = 0  # 全監視モードで未算定の新規買いを見送る。
-    held_code_set = set(map(str, held_codes))
 
     if data and (true_top50_codes or held_code_set):
         for t, df0 in data.items():
